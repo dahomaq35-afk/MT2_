@@ -11,10 +11,30 @@ import sqlite3
 import asyncio
 from datetime import timedelta
 from typing import Optional
+from threading import Thread
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+from flask import Flask
+
+app = Flask(__name__)
+
+@app.route("/")
+def home():
+    return "MT2 Bot is Online!", 200
+
+@app.route("/health")
+def health():
+    return "OK", 200
+
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
+
+def keep_alive():
+    Thread(target=run_flask, daemon=True).start()
+
 
 BOT_NAME = "MT2"
 DB_PATH = os.getenv("DB_PATH", "mt2_bot.db")
@@ -823,4 +843,5 @@ async def main():
 
 
 if __name__ == "__main__":
+    keep_alive()
     asyncio.run(main())
