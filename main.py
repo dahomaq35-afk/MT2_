@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """
 MT2 Discord Bot
@@ -118,26 +119,63 @@ def set_setting(guild_id: int, key: str, value):
         """, (guild_id, key, str(value)))
 
 
-def private(interaction: discord.Interaction, content=None, *, embed=None, embeds=None):
-    """كل ردود تنفيذ الأوامر خاصة بصاحب الأمر."""
-    return interaction.response.send_message(
-        content=content,
-        embed=embed,
-        embeds=embeds,
-        ephemeral=True
-    )
+# -------------------- إصلاح الردود الخاصة --------------------
 
-
-def parse_color(value: str) -> discord.Color:
-    value = value.strip().replace("#", "").replace("0x", "")
-
-    if len(value) not in (3, 6):
-        raise ValueError("اكتب اللون بصيغة HEX مثل #5865F2")
+async def private(
+    interaction: discord.Interaction,
+    content=None,
+    *,
+    embed=None,
+    embeds=None
+):
+    """إرسال رد خاص، سواء كان الأمر قد استخدم defer أم لا."""
 
     try:
-        return discord.Color(int(value, 16))
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                content=content,
+                embed=embed,
+                embeds=embeds,
+                ephemeral=True
+            )
+        else:
+            await interaction.response.send_message(
+                content=content,
+                embed=embed,
+                embeds=embeds,
+                ephemeral=True
+            )
+
+    except discord.HTTPException:
+        traceback.print_exc()
+
+
+# -------------------- إصلاح الألوان --------------------
+
+def parse_color(value: str) -> discord.Color:
+    value = str(value).strip().lower()
+
+    if value.startswith("#"):
+        value = value[1:]
+    elif value.startswith("0x"):
+        value = value[2:]
+
+    if len(value) == 3:
+        value = "".join(char * 2 for char in value)
+
+    if len(value) != 6:
+        raise ValueError(
+            "اكتب اللون بصيغة HEX مثل #5865F2"
+        )
+
+    try:
+        number = int(value, 16)
     except ValueError:
-        raise ValueError("اللون غير صحيح. استخدم صيغة HEX مثل #5865F2")
+        raise ValueError(
+            "اللون غير صحيح. استخدم HEX مثل #5865F2"
+        )
+
+    return discord.Color(number)
 
 
 def member_permissions():
@@ -244,7 +282,7 @@ async def on_member_join(member: discord.Member):
             )
         )
     except discord.HTTPException:
-        pass
+        traceback.print_exc()
 
 
 @bot.event
@@ -563,18 +601,31 @@ async def announce(
 
     embed.set_footer(text=interaction.guild.name)
 
-    await القناة.send(
-        embed=embed,
-        content="@everyone" if منشن_الجميع else None,
-        allowed_mentions=discord.AllowedMentions(
-            everyone=منشن_الجميع
+    try:
+        await القناة.send(
+            embed=embed,
+            content="@everyone" if منشن_الجميع else None,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=منشن_الجميع
+            )
         )
-    )
 
-    await private(
-        interaction,
-        f"تم إرسال الإعلان في {القناة.mention}."
-    )
+        await private(
+            interaction,
+            f"تم إرسال الإعلان في {القناة.mention}."
+        )
+
+    except discord.Forbidden:
+        await private(
+            interaction,
+            "البوت لا يملك صلاحية إرسال الإعلان في هذه القناة."
+        )
+
+    except discord.HTTPException:
+        await private(
+            interaction,
+            "تعذر إرسال الإعلان. تحقق من محتواه وصلاحيات القناة."
+        )
 
 
 @tree.command(name="say", description="إرسال رسالة نصية في قناة")
@@ -585,15 +636,19 @@ async def say(
     القناة: discord.TextChannel,
     النص: str
 ):
-    await القناة.send(
-        النص,
-        allowed_mentions=discord.AllowedMentions.none()
-    )
+    try:
+        await القناة.send(
+            النص,
+            allowed_mentions=discord.AllowedMentions.none()
+        )
 
-    await private(
-        interaction,
-        f"تم إرسال رسالتك في {القناة.mention}."
-    )
+        await private(
+            interaction,
+            f"تم إرسال رسالتك في {القناة.mention}."
+        )
+
+    except discord.Forbidden:
+        await private(interaction, "البوت لا يملك صلاحية الإرسال في القناة.")
 
 
 # -------------------- الترحيب والمغادرة --------------------
@@ -609,7 +664,7 @@ async def welcome_setup(
     منشن_العضو: bool = True
 ):
     try:
-        parse_color(اللون)
+        color = parse_color(اللون)
     except ValueError as exc:
         return await private(interaction, str(exc))
 
@@ -680,15 +735,17 @@ async def welcome_test(interaction: discord.Interaction):
 
     embed.set_thumbnail(url=interaction.user.display_avatar.url)
 
-    await channel.send(
-        embed=embed,
-        allowed_mentions=discord.AllowedMentions.none()
-    )
-
-    await private(
-        interaction,
-        f"تم إرسال المعاينة إلى {channel.mention}."
-    )
+    try:
+        await channel.send(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none()
+        )
+        await private(
+            interaction,
+            f"تم إرسال المعاينة إلى {channel.mention}."
+        )
+    except discord.Forbidden:
+        await private(interaction, "البوت لا يملك صلاحية الإرسال في قناة الترحيب.")
 
 
 @tree.command(name="leave_setup", description="إعداد رسالة مغادرة الأعضاء")
@@ -735,15 +792,10 @@ async def ban(
     السبب: str = "بدون سبب"
 ):
     if العضو.id == interaction.user.id or العضو.id == bot.user.id:
-        return await private(
-            interaction,
-            "لا يمكنك حظر هذا العضو."
-        )
+        return await private(interaction, "لا يمكنك حظر هذا العضو.")
 
     try:
-        await العضو.ban(
-            reason=f"{السبب} | بواسطة {interaction.user}"
-        )
+        await العضو.ban(reason=f"{السبب} | بواسطة {interaction.user}")
 
         await send_log(
             interaction.guild,
@@ -772,9 +824,7 @@ async def kick(
     السبب: str = "بدون سبب"
 ):
     try:
-        await العضو.kick(
-            reason=f"{السبب} | بواسطة {interaction.user}"
-        )
+        await العضو.kick(reason=f"{السبب} | بواسطة {interaction.user}")
 
         await send_log(
             interaction.guild,
@@ -804,25 +854,22 @@ async def timeout(
     السبب: str = "بدون سبب"
 ):
     if العضو.id == interaction.user.id:
-        return await private(
-            interaction,
-            "لا يمكنك إعطاء نفسك مهلة."
+        return await private(interaction, "لا يمكنك إعطاء نفسك مهلة.")
+
+    try:
+        await العضو.timeout(timedelta(minutes=الدقائق), reason=السبب)
+
+        await send_log(
+            interaction.guild,
+            f"⏳ مهلة للعضو `{العضو.id}` لمدة {الدقائق} دقيقة. السبب: {السبب}"
         )
 
-    await العضو.timeout(
-        timedelta(minutes=الدقائق),
-        reason=السبب
-    )
-
-    await send_log(
-        interaction.guild,
-        f"⏳ مهلة للعضو `{العضو.id}` لمدة {الدقائق} دقيقة. السبب: {السبب}"
-    )
-
-    await private(
-        interaction,
-        f"تم إعطاء {العضو.mention} مهلة لمدة {الدقائق} دقيقة."
-    )
+        await private(
+            interaction,
+            f"تم إعطاء {العضو.mention} مهلة لمدة {الدقائق} دقيقة."
+        )
+    except discord.Forbidden:
+        await private(interaction, "لا أملك صلاحية إعطاء المهلة لهذا العضو.")
 
 
 @tree.command(name="untimeout", description="إزالة المهلة عن عضو")
@@ -832,12 +879,11 @@ async def untimeout(
     interaction: discord.Interaction,
     العضو: discord.Member
 ):
-    await العضو.timeout(None)
-
-    await private(
-        interaction,
-        f"تمت إزالة المهلة عن {العضو.mention}."
-    )
+    try:
+        await العضو.timeout(None)
+        await private(interaction, f"تمت إزالة المهلة عن {العضو.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "لا أملك صلاحية إزالة المهلة.")
 
 
 @tree.command(name="warn", description="تسجيل تحذير على عضو")
@@ -854,12 +900,7 @@ async def warn(
             INSERT INTO warnings(guild_id,user_id,moderator_id,reason)
             VALUES(?,?,?,?)
             """,
-            (
-                interaction.guild_id,
-                العضو.id,
-                interaction.user.id,
-                السبب
-            )
+            (interaction.guild_id, العضو.id, interaction.user.id, السبب)
         )
 
         count = con.execute(
@@ -902,10 +943,7 @@ async def warnings(
         ).fetchall()
 
     if not rows:
-        return await private(
-            interaction,
-            "هذا العضو ليس لديه تحذيرات مسجلة."
-        )
+        return await private(interaction, "هذا العضو ليس لديه تحذيرات مسجلة.")
 
     lines = [
         f"• {r['reason']} — بواسطة <@{r['moderator_id']}> ({r['created_at']})"
@@ -931,12 +969,17 @@ async def clear(
 ):
     await interaction.response.defer(ephemeral=True)
 
-    deleted = await interaction.channel.purge(limit=العدد)
-
-    await interaction.followup.send(
-        f"تم حذف `{len(deleted)}` رسالة.",
-        ephemeral=True
-    )
+    try:
+        deleted = await interaction.channel.purge(limit=العدد)
+        await interaction.followup.send(
+            f"تم حذف `{len(deleted)}` رسالة.",
+            ephemeral=True
+        )
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "البوت لا يملك صلاحية حذف الرسائل.",
+            ephemeral=True
+        )
 
 
 @tree.command(name="lock", description="قفل القناة الحالية")
@@ -944,18 +987,10 @@ async def clear(
 @app_commands.checks.has_permissions(manage_channels=True)
 async def lock(interaction: discord.Interaction):
     channel = interaction.channel
-
-    overwrite = channel.overwrites_for(
-        interaction.guild.default_role
-    )
-
+    overwrite = channel.overwrites_for(interaction.guild.default_role)
     overwrite.send_messages = False
 
-    await channel.set_permissions(
-        interaction.guild.default_role,
-        overwrite=overwrite
-    )
-
+    await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
     await private(interaction, "تم قفل القناة.")
 
 
@@ -964,18 +999,10 @@ async def lock(interaction: discord.Interaction):
 @app_commands.checks.has_permissions(manage_channels=True)
 async def unlock(interaction: discord.Interaction):
     channel = interaction.channel
-
-    overwrite = channel.overwrites_for(
-        interaction.guild.default_role
-    )
-
+    overwrite = channel.overwrites_for(interaction.guild.default_role)
     overwrite.send_messages = None
 
-    await channel.set_permissions(
-        interaction.guild.default_role,
-        overwrite=overwrite
-    )
-
+    await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
     await private(interaction, "تم فتح القناة.")
 
 
@@ -983,10 +1010,7 @@ async def unlock(interaction: discord.Interaction):
 @app_commands.guild_only()
 @app_commands.checks.has_permissions(manage_channels=True)
 async def hide(interaction: discord.Interaction):
-    overwrite = interaction.channel.overwrites_for(
-        interaction.guild.default_role
-    )
-
+    overwrite = interaction.channel.overwrites_for(interaction.guild.default_role)
     overwrite.view_channel = False
 
     await interaction.channel.set_permissions(
@@ -994,20 +1018,14 @@ async def hide(interaction: discord.Interaction):
         overwrite=overwrite
     )
 
-    await private(
-        interaction,
-        "تم إخفاء القناة عن @everyone."
-    )
+    await private(interaction, "تم إخفاء القناة عن @everyone.")
 
 
 @tree.command(name="unhide", description="إظهار القناة لـ @everyone")
 @app_commands.guild_only()
 @app_commands.checks.has_permissions(manage_channels=True)
 async def unhide(interaction: discord.Interaction):
-    overwrite = interaction.channel.overwrites_for(
-        interaction.guild.default_role
-    )
-
+    overwrite = interaction.channel.overwrites_for(interaction.guild.default_role)
     overwrite.view_channel = None
 
     await interaction.channel.set_permissions(
@@ -1015,10 +1033,7 @@ async def unhide(interaction: discord.Interaction):
         overwrite=overwrite
     )
 
-    await private(
-        interaction,
-        "تم إظهار القناة لـ @everyone."
-    )
+    await private(interaction, "تم إظهار القناة لـ @everyone.")
 
 
 @tree.command(name="slowmode", description="تحديد مهلة الكتابة في القناة بالثواني")
@@ -1028,14 +1043,8 @@ async def slowmode(
     interaction: discord.Interaction,
     الثواني: app_commands.Range[int, 0, 21600]
 ):
-    await interaction.channel.edit(
-        slowmode_delay=الثواني
-    )
-
-    await private(
-        interaction,
-        f"تم ضبط Slowmode على `{الثواني}` ثانية."
-    )
+    await interaction.channel.edit(slowmode_delay=الثواني)
+    await private(interaction, f"تم ضبط Slowmode على `{الثواني}` ثانية.")
 
 
 @tree.command(name="nick", description="تغيير لقب عضو")
@@ -1046,12 +1055,11 @@ async def nick(
     العضو: discord.Member,
     اللقب: str
 ):
-    await العضو.edit(nick=اللقب)
-
-    await private(
-        interaction,
-        f"تم تغيير لقب {العضو.mention}."
-    )
+    try:
+        await العضو.edit(nick=اللقب)
+        await private(interaction, f"تم تغيير لقب {العضو.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "لا أملك صلاحية تغيير لقب هذا العضو.")
 
 
 @tree.command(name="role", description="إعطاء رتبة لعضو")
@@ -1065,26 +1073,16 @@ async def role(
     bot_member = interaction.guild.me
 
     if not bot_member:
-        return await private(
-            interaction,
-            "تعذر العثور على رتبة البوت."
-        )
+        return await private(interaction, "تعذر العثور على رتبة البوت.")
 
     if الرتبة >= bot_member.top_role:
-        return await private(
-            interaction,
-            "رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة."
-        )
+        return await private(interaction, "رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة.")
 
-    await العضو.add_roles(
-        الرتبة,
-        reason=f"بواسطة {interaction.user}"
-    )
-
-    await private(
-        interaction,
-        f"تم إعطاء {الرتبة.mention} إلى {العضو.mention}."
-    )
+    try:
+        await العضو.add_roles(الرتبة, reason=f"بواسطة {interaction.user}")
+        await private(interaction, f"تم إعطاء {الرتبة.mention} إلى {العضو.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "لا أملك صلاحية إعطاء هذه الرتبة.")
 
 
 @tree.command(name="unrole", description="سحب رتبة من عضو")
@@ -1095,15 +1093,11 @@ async def unrole(
     العضو: discord.Member,
     الرتبة: discord.Role
 ):
-    await العضو.remove_roles(
-        الرتبة,
-        reason=f"بواسطة {interaction.user}"
-    )
-
-    await private(
-        interaction,
-        f"تم سحب {الرتبة.mention} من {العضو.mention}."
-    )
+    try:
+        await العضو.remove_roles(الرتبة, reason=f"بواسطة {interaction.user}")
+        await private(interaction, f"تم سحب {الرتبة.mention} من {العضو.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "لا أملك صلاحية سحب هذه الرتبة.")
 
 
 # -------------------- التفاعل والاقتراحات --------------------
@@ -1122,24 +1116,16 @@ async def poll(
         color=DEFAULT_COLOR
     )
 
-    embed.add_field(
-        name="الخيار الأول",
-        value=f"🟢 {الخيار_الأول}",
-        inline=False
-    )
+    embed.add_field(name="الخيار الأول", value=f"🟢 {الخيار_الأول}", inline=False)
+    embed.add_field(name="الخيار الثاني", value=f"🔴 {الخيار_الثاني}", inline=False)
 
-    embed.add_field(
-        name="الخيار الثاني",
-        value=f"🔴 {الخيار_الثاني}",
-        inline=False
-    )
-
-    msg = await interaction.channel.send(embed=embed)
-
-    await msg.add_reaction("🟢")
-    await msg.add_reaction("🔴")
-
-    await private(interaction, "تم إنشاء التصويت.")
+    try:
+        msg = await interaction.channel.send(embed=embed)
+        await msg.add_reaction("🟢")
+        await msg.add_reaction("🔴")
+        await private(interaction, "تم إنشاء التصويت.")
+    except discord.Forbidden:
+        await private(interaction, "البوت لا يملك صلاحية إنشاء التصويت.")
 
 
 @tree.command(name="suggest", description="إرسال اقتراح إلى قناة الاقتراحات")
@@ -1148,10 +1134,7 @@ async def suggest(
     interaction: discord.Interaction,
     الاقتراح: str
 ):
-    channel_id = get_setting(
-        interaction.guild_id,
-        "suggest_channel"
-    )
+    channel_id = get_setting(interaction.guild_id, "suggest_channel")
 
     channel = (
         interaction.guild.get_channel(int(channel_id))
@@ -1159,10 +1142,7 @@ async def suggest(
     )
 
     if not channel:
-        return await private(
-            interaction,
-            "قناة الاقتراحات غير موجودة."
-        )
+        return await private(interaction, "قناة الاقتراحات غير موجودة.")
 
     embed = discord.Embed(
         title="💡 اقتراح جديد",
@@ -1170,19 +1150,15 @@ async def suggest(
         color=0x2ECC71
     )
 
-    embed.set_footer(
-        text=f"اقتراح من {interaction.user.display_name}"
-    )
+    embed.set_footer(text=f"اقتراح من {interaction.user.display_name}")
 
-    msg = await channel.send(embed=embed)
-
-    await msg.add_reaction("👍")
-    await msg.add_reaction("👎")
-
-    await private(
-        interaction,
-        f"تم إرسال اقتراحك إلى {channel.mention}."
-    )
+    try:
+        msg = await channel.send(embed=embed)
+        await msg.add_reaction("👍")
+        await msg.add_reaction("👎")
+        await private(interaction, f"تم إرسال اقتراحك إلى {channel.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "البوت لا يملك صلاحية الإرسال في قناة الاقتراحات.")
 
 
 @tree.command(name="suggest_setup", description="تحديد قناة الاقتراحات")
@@ -1192,16 +1168,8 @@ async def suggest_setup(
     interaction: discord.Interaction,
     القناة: discord.TextChannel
 ):
-    set_setting(
-        interaction.guild_id,
-        "suggest_channel",
-        القناة.id
-    )
-
-    await private(
-        interaction,
-        f"تم تحديد قناة الاقتراحات: {القناة.mention}."
-    )
+    set_setting(interaction.guild_id, "suggest_channel", القناة.id)
+    await private(interaction, f"تم تحديد قناة الاقتراحات: {القناة.mention}.")
 
 
 # -------------------- نظام التذاكر --------------------
@@ -1225,20 +1193,10 @@ class TicketView(discord.ui.View):
         guild = interaction.guild
 
         if guild is None:
-            return await private(
-                interaction,
-                "هذا الزر يعمل داخل السيرفر فقط."
-            )
+            return await private(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
 
-        category_id = get_setting(
-            guild.id,
-            "ticket_category"
-        )
-
-        category = (
-            guild.get_channel(int(category_id))
-            if category_id else None
-        )
+        category_id = get_setting(guild.id, "ticket_category")
+        category = guild.get_channel(int(category_id)) if category_id else None
 
         with db() as con:
             existing = con.execute(
@@ -1251,65 +1209,58 @@ class TicketView(discord.ui.View):
             ).fetchone()
 
         if existing:
-            channel = guild.get_channel(
-                existing["channel_id"]
-            )
+            channel = guild.get_channel(existing["channel_id"])
 
             if channel:
-                return await private(
-                    interaction,
-                    f"لديك تذكرة مفتوحة بالفعل: {channel.mention}"
-                )
+                return await private(interaction, f"لديك تذكرة مفتوحة بالفعل: {channel.mention}")
 
             with db() as con:
-                con.execute(
-                    "DELETE FROM tickets WHERE channel_id=?",
-                    (existing["channel_id"],)
-                )
+                con.execute("DELETE FROM tickets WHERE channel_id=?", (existing["channel_id"],))
+
+        bot_member = guild.me
 
         overwrites = {
-            guild.default_role: discord.PermissionOverwrite(
-                view_channel=False
-            ),
-
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
             interaction.user: discord.PermissionOverwrite(
                 view_channel=True,
                 send_messages=True,
                 read_message_history=True
-            ),
+            )
+        }
 
-            guild.me: discord.PermissionOverwrite(
+        if bot_member:
+            overwrites[bot_member] = discord.PermissionOverwrite(
                 view_channel=True,
                 send_messages=True,
                 manage_channels=True
             )
-        }
 
-        channel = await guild.create_text_channel(
-            name=f"ticket-{interaction.user.name}".lower()[:90],
-            category=category,
-            overwrites=overwrites,
-            reason=f"تذكرة بواسطة {interaction.user}"
-        )
-
-        with db() as con:
-            con.execute(
-                """
-                INSERT INTO tickets(channel_id,guild_id,opener_id)
-                VALUES(?,?,?)
-                """,
-                (channel.id, guild.id, interaction.user.id)
+        try:
+            channel = await guild.create_text_channel(
+                name=f"ticket-{interaction.user.name}".lower()[:90],
+                category=category,
+                overwrites=overwrites,
+                reason=f"تذكرة بواسطة {interaction.user}"
             )
 
-        await channel.send(
-            f"مرحباً {interaction.user.mention}، اشرح طلبك هنا.",
-            view=TicketControlView()
-        )
+            with db() as con:
+                con.execute(
+                    """
+                    INSERT INTO tickets(channel_id,guild_id,opener_id)
+                    VALUES(?,?,?)
+                    """,
+                    (channel.id, guild.id, interaction.user.id)
+                )
 
-        await private(
-            interaction,
-            f"تم فتح تذكرتك: {channel.mention}"
-        )
+            await channel.send(
+                f"مرحباً {interaction.user.mention}، اشرح طلبك هنا.",
+                view=TicketControlView()
+            )
+
+            await private(interaction, f"تم فتح تذكرتك: {channel.mention}")
+
+        except discord.Forbidden:
+            await private(interaction, "البوت لا يملك صلاحية إنشاء قنوات التذاكر.")
 
 
 class TicketControlView(discord.ui.View):
@@ -1329,10 +1280,7 @@ class TicketControlView(discord.ui.View):
         button: discord.ui.Button
     ):
         if not interaction.user.guild_permissions.manage_channels:
-            return await private(
-                interaction,
-                "هذا الزر مخصص لفريق الإدارة."
-            )
+            return await private(interaction, "هذا الزر مخصص لفريق الإدارة.")
 
         with db() as con:
             cur = con.execute(
@@ -1345,15 +1293,9 @@ class TicketControlView(discord.ui.View):
             )
 
         if cur.rowcount == 0:
-            return await private(
-                interaction,
-                "هذه القناة ليست تذكرة مسجلة."
-            )
+            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
 
-        await private(
-            interaction,
-            "تم استلام التذكرة."
-        )
+        await private(interaction, "تم استلام التذكرة.")
 
     @discord.ui.button(
         label="إغلاق",
@@ -1368,45 +1310,26 @@ class TicketControlView(discord.ui.View):
     ):
         with db() as con:
             row = con.execute(
-                """
-                SELECT opener_id
-                FROM tickets
-                WHERE channel_id=?
-                """,
+                "SELECT opener_id FROM tickets WHERE channel_id=?",
                 (interaction.channel_id,)
             ).fetchone()
 
         if not row:
-            return await private(
-                interaction,
-                "هذه القناة ليست تذكرة مسجلة."
-            )
+            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
 
         if (
             interaction.user.id != row["opener_id"]
             and not interaction.user.guild_permissions.manage_channels
         ):
-            return await private(
-                interaction,
-                "لا يمكنك إغلاق هذه التذكرة."
-            )
+            return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
 
-        await private(
-            interaction,
-            "سيتم إغلاق التذكرة بعد لحظات."
-        )
-
+        await private(interaction, "سيتم إغلاق التذكرة بعد لحظات.")
         await asyncio.sleep(3)
 
         with db() as con:
-            con.execute(
-                "DELETE FROM tickets WHERE channel_id=?",
-                (interaction.channel_id,)
-            )
+            con.execute("DELETE FROM tickets WHERE channel_id=?", (interaction.channel_id,))
 
-        await interaction.channel.delete(
-            reason=f"إغلاق بواسطة {interaction.user}"
-        )
+        await interaction.channel.delete(reason=f"إغلاق بواسطة {interaction.user}")
 
 
 @tree.command(name="ticket_category", description="تحديد تصنيف قنوات التذاكر")
@@ -1416,16 +1339,8 @@ async def ticket_category(
     interaction: discord.Interaction,
     التصنيف: discord.CategoryChannel
 ):
-    set_setting(
-        interaction.guild_id,
-        "ticket_category",
-        التصنيف.id
-    )
-
-    await private(
-        interaction,
-        f"تم تحديد تصنيف التذاكر: **{التصنيف.name}**."
-    )
+    set_setting(interaction.guild_id, "ticket_category", التصنيف.id)
+    await private(interaction, f"تم تحديد تصنيف التذاكر: **{التصنيف.name}**.")
 
 
 @tree.command(name="ticket_setup", description="إنشاء لوحة فتح التذاكر")
@@ -1437,21 +1352,13 @@ async def ticket_setup(
     العنوان: str = "الدعم الفني",
     الوصف: str = "اضغط الزر أدناه لفتح تذكرة جديدة."
 ):
-    embed = discord.Embed(
-        title=العنوان,
-        description=الوصف,
-        color=DEFAULT_COLOR
-    )
+    embed = discord.Embed(title=العنوان, description=الوصف, color=DEFAULT_COLOR)
 
-    await القناة.send(
-        embed=embed,
-        view=TicketView()
-    )
-
-    await private(
-        interaction,
-        f"تم إرسال لوحة التذاكر إلى {القناة.mention}."
-    )
+    try:
+        await القناة.send(embed=embed, view=TicketView())
+        await private(interaction, f"تم إرسال لوحة التذاكر إلى {القناة.mention}.")
+    except discord.Forbidden:
+        await private(interaction, "البوت لا يملك صلاحية إرسال لوحة التذاكر.")
 
 
 @tree.command(name="ticket_close", description="إغلاق التذكرة الحالية")
@@ -1459,45 +1366,26 @@ async def ticket_setup(
 async def ticket_close(interaction: discord.Interaction):
     with db() as con:
         row = con.execute(
-            """
-            SELECT opener_id
-            FROM tickets
-            WHERE channel_id=?
-            """,
+            "SELECT opener_id FROM tickets WHERE channel_id=?",
             (interaction.channel_id,)
         ).fetchone()
 
     if not row:
-        return await private(
-            interaction,
-            "هذه القناة ليست تذكرة."
-        )
+        return await private(interaction, "هذه القناة ليست تذكرة.")
 
     if (
         interaction.user.id != row["opener_id"]
         and not interaction.user.guild_permissions.manage_channels
     ):
-        return await private(
-            interaction,
-            "لا يمكنك إغلاق هذه التذكرة."
-        )
+        return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
 
-    await private(
-        interaction,
-        "سيتم إغلاق التذكرة."
-    )
-
+    await private(interaction, "سيتم إغلاق التذكرة.")
     await asyncio.sleep(2)
 
     with db() as con:
-        con.execute(
-            "DELETE FROM tickets WHERE channel_id=?",
-            (interaction.channel_id,)
-        )
+        con.execute("DELETE FROM tickets WHERE channel_id=?", (interaction.channel_id,))
 
-    await interaction.channel.delete(
-        reason="إغلاق تذكرة"
-    )
+    await interaction.channel.delete(reason="إغلاق تذكرة")
 
 
 @tree.command(name="ticket_claim", description="استلام التذكرة الحالية")
@@ -1515,15 +1403,9 @@ async def ticket_claim(interaction: discord.Interaction):
         )
 
     if cur.rowcount == 0:
-        return await private(
-            interaction,
-            "هذه القناة ليست تذكرة."
-        )
+        return await private(interaction, "هذه القناة ليست تذكرة.")
 
-    await private(
-        interaction,
-        "تم استلام التذكرة."
-    )
+    await private(interaction, "تم استلام التذكرة.")
 
 
 # -------------------- حالة AFK --------------------
@@ -1534,16 +1416,8 @@ async def afk(
     interaction: discord.Interaction,
     السبب: str = "غير محدد"
 ):
-    set_setting(
-        interaction.guild_id,
-        f"afk_{interaction.user.id}",
-        السبب
-    )
-
-    await private(
-        interaction,
-        f"تم تفعيل AFK. السبب: {السبب}"
-    )
+    set_setting(interaction.guild_id, f"afk_{interaction.user.id}", السبب)
+    await private(interaction, f"تم تفعيل AFK. السبب: {السبب}")
 
 
 @bot.event
@@ -1551,37 +1425,22 @@ async def on_message(message: discord.Message):
     if message.author.bot or not message.guild:
         return
 
-    own_afk = get_setting(
-        message.guild.id,
-        f"afk_{message.author.id}"
-    )
+    own_afk = get_setting(message.guild.id, f"afk_{message.author.id}")
 
     if own_afk is not None:
         with db() as con:
             con.execute(
-                """
-                DELETE FROM settings
-                WHERE guild_id=? AND key=?
-                """,
-                (
-                    message.guild.id,
-                    f"afk_{message.author.id}"
-                )
+                "DELETE FROM settings WHERE guild_id=? AND key=?",
+                (message.guild.id, f"afk_{message.author.id}")
             )
 
         try:
-            await message.reply(
-                "تم إلغاء حالة AFK لعودتك.",
-                mention_author=False
-            )
+            await message.reply("تم إلغاء حالة AFK لعودتك.", mention_author=False)
         except discord.HTTPException:
             pass
 
     for mentioned in message.mentions[:5]:
-        reason = get_setting(
-            message.guild.id,
-            f"afk_{mentioned.id}"
-        )
+        reason = get_setting(message.guild.id, f"afk_{mentioned.id}")
 
         if reason is not None:
             try:
@@ -1624,25 +1483,16 @@ async def on_app_command_error(
         message = "لا يمكنك استخدام هذا الأمر هنا أو لا تملك صلاحية استخدامه."
 
     else:
-        message = (
-            "حدث خطأ أثناء تنفيذ الأمر. "
-            "راجع سجلات Render لمعرفة السبب."
-        )
+        message = "حدث خطأ أثناء تنفيذ الأمر. راجع سجلات Render لمعرفة السبب."
 
     try:
         if interaction.response.is_done():
-            await interaction.followup.send(
-                message,
-                ephemeral=True
-            )
+            await interaction.followup.send(message, ephemeral=True)
         else:
-            await interaction.response.send_message(
-                message,
-                ephemeral=True
-            )
+            await interaction.response.send_message(message, ephemeral=True)
 
     except discord.HTTPException:
-        pass
+        traceback.print_exc()
 
 
 # -------------------- تشغيل البوت --------------------
@@ -1661,7 +1511,6 @@ async def main():
     async with bot:
         bot.add_view(TicketView())
         bot.add_view(TicketControlView())
-
         await bot.start(TOKEN)
 
 
