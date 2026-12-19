@@ -4,7 +4,6 @@
 MT2 Discord Bot
 Python 3.10+ | discord.py 2.7.1
 ضع DISCORD_TOKEN في متغيرات البيئة على Render.
-قاعدة البيانات SQLite تُنشأ تلقائياً بجانب هذا الملف.
 """
 
 import os
@@ -62,7 +61,7 @@ tree = bot.tree
 # -------------------- قاعدة البيانات --------------------
 
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     return con
 
@@ -128,54 +127,59 @@ async def private(
     embed=None,
     embeds=None
 ):
-    """إرسال رد خاص، سواء كان الأمر قد استخدم defer أم لا."""
+    """
+    إرسال رد خاص بشكل صحيح.
+    لا يرسل embed و embeds معاً.
+    يدعم الرد الأول و followup بعد defer.
+    """
+
+    if embed is not None and embeds is not None:
+        raise ValueError("استخدم embed أو embeds وليس الاثنين معاً.")
+
+    kwargs = {"ephemeral": True}
+
+    if content is not None:
+        kwargs["content"] = content
+
+    if embed is not None:
+        kwargs["embed"] = embed
+
+    if embeds is not None:
+        kwargs["embeds"] = embeds
 
     try:
         if interaction.response.is_done():
-            await interaction.followup.send(
-                content=content,
-                embed=embed,
-                embeds=embeds,
-                ephemeral=True
-            )
-        else:
-            await interaction.response.send_message(
-                content=content,
-                embed=embed,
-                embeds=embeds,
-                ephemeral=True
-            )
+            return await interaction.followup.send(**kwargs)
+
+        return await interaction.response.send_message(**kwargs)
 
     except discord.HTTPException:
         traceback.print_exc()
+        return None
 
 
 # -------------------- إصلاح الألوان --------------------
 
 def parse_color(value: str) -> discord.Color:
-    value = str(value).strip().lower()
+    value = str(value or "").strip()
 
     if value.startswith("#"):
         value = value[1:]
-    elif value.startswith("0x"):
+    elif value.lower().startswith("0x"):
         value = value[2:]
 
     if len(value) == 3:
         value = "".join(char * 2 for char in value)
 
-    if len(value) != 6:
+    if (
+        len(value) != 6
+        or any(char not in "0123456789abcdefABCDEF" for char in value)
+    ):
         raise ValueError(
-            "اكتب اللون بصيغة HEX مثل #5865F2"
+            "اللون غير صحيح. اكتب HEX مثل #5865F2 أو 5865F2."
         )
 
-    try:
-        number = int(value, 16)
-    except ValueError:
-        raise ValueError(
-            "اللون غير صحيح. استخدم HEX مثل #5865F2"
-        )
-
-    return discord.Color(number)
+    return discord.Color(int(value, 16))
 
 
 def member_permissions():
@@ -192,7 +196,10 @@ async def send_log(guild: discord.Guild, text: str):
     if not channel_id:
         return
 
-    channel = guild.get_channel(int(channel_id))
+    try:
+        channel = guild.get_channel(int(channel_id))
+    except (ValueError, TypeError):
+        return
 
     if channel:
         try:
@@ -201,7 +208,7 @@ async def send_log(guild: discord.Guild, text: str):
                 allowed_mentions=discord.AllowedMentions.none()
             )
         except discord.HTTPException:
-            pass
+            traceback.print_exc()
 
 
 # -------------------- أحداث البوت --------------------
@@ -226,7 +233,10 @@ async def on_member_join(member: discord.Member):
     if not channel_id:
         return
 
-    channel = member.guild.get_channel(int(channel_id))
+    try:
+        channel = member.guild.get_channel(int(channel_id))
+    except (ValueError, TypeError):
+        return
 
     if not channel:
         return
@@ -254,15 +264,19 @@ async def on_member_join(member: discord.Member):
     except ValueError:
         color = discord.Color(DEFAULT_COLOR)
 
-    embed = discord.Embed(
-        title="أهلاً وسهلاً بك!",
-        description=message.replace("{user}", member.mention)
+    description = (
+        message.replace("{user}", member.mention)
         .replace("{server}", member.guild.name)
         .replace("{count}", str(member.guild.member_count or 0))
         .replace(
             "{name}",
             discord.utils.escape_markdown(member.display_name)
-        ),
+        )
+    )
+
+    embed = discord.Embed(
+        title="أهلاً وسهلاً بك!",
+        description=description,
         color=color
     )
 
@@ -292,7 +306,10 @@ async def on_member_remove(member: discord.Member):
     if not channel_id:
         return
 
-    channel = member.guild.get_channel(int(channel_id))
+    try:
+        channel = member.guild.get_channel(int(channel_id))
+    except (ValueError, TypeError):
+        return
 
     if channel:
         text = get_setting(
@@ -305,13 +322,12 @@ async def on_member_remove(member: discord.Member):
             "{name}",
             discord.utils.escape_markdown(member.display_name)
         )
-
         text = text.replace("{server}", member.guild.name)
 
         try:
             await channel.send(text)
         except discord.HTTPException:
-            pass
+            traceback.print_exc()
 
 
 # -------------------- أوامر عامة --------------------
@@ -390,7 +406,6 @@ async def serverinfo(interaction: discord.Interaction):
         name="المالك",
         value=g.owner.mention if g.owner else "غير معروف"
     )
-
     embed.add_field(name="الأعضاء", value=str(g.member_count))
     embed.add_field(name="القنوات", value=str(len(g.channels)))
     embed.add_field(name="الرتب", value=str(len(g.roles)))
@@ -454,7 +469,6 @@ async def avatar(
         title=f"صورة {user}",
         color=DEFAULT_COLOR
     )
-
     embed.set_image(url=user.display_avatar.url)
 
     await private(interaction, embed=embed)
@@ -479,7 +493,6 @@ async def banner(
         title=f"بانر {user}",
         color=DEFAULT_COLOR
     )
-
     embed.set_image(url=user.banner.url)
 
     await private(interaction, embed=embed)
@@ -598,7 +611,6 @@ async def announce(
         description=النص,
         color=color
     )
-
     embed.set_footer(text=interaction.guild.name)
 
     try:
@@ -664,7 +676,7 @@ async def welcome_setup(
     منشن_العضو: bool = True
 ):
     try:
-        color = parse_color(اللون)
+        parse_color(اللون)
     except ValueError as exc:
         return await private(interaction, str(exc))
 
@@ -699,7 +711,10 @@ async def welcome_test(interaction: discord.Interaction):
             "إعداد الترحيب غير مكتمل. استخدم `/welcome_setup` أولاً."
         )
 
-    channel = interaction.guild.get_channel(int(channel_id))
+    try:
+        channel = interaction.guild.get_channel(int(channel_id))
+    except (ValueError, TypeError):
+        channel = None
 
     if not channel:
         return await private(
@@ -745,7 +760,10 @@ async def welcome_test(interaction: discord.Interaction):
             f"تم إرسال المعاينة إلى {channel.mention}."
         )
     except discord.Forbidden:
-        await private(interaction, "البوت لا يملك صلاحية الإرسال في قناة الترحيب.")
+        await private(
+            interaction,
+            "البوت لا يملك صلاحية الإرسال في قناة الترحيب."
+        )
 
 
 @tree.command(name="leave_setup", description="إعداد رسالة مغادرة الأعضاء")
@@ -943,7 +961,10 @@ async def warnings(
         ).fetchall()
 
     if not rows:
-        return await private(interaction, "هذا العضو ليس لديه تحذيرات مسجلة.")
+        return await private(
+            interaction,
+            "هذا العضو ليس لديه تحذيرات مسجلة."
+        )
 
     lines = [
         f"• {r['reason']} — بواسطة <@{r['moderator_id']}> ({r['created_at']})"
@@ -980,6 +1001,11 @@ async def clear(
             "البوت لا يملك صلاحية حذف الرسائل.",
             ephemeral=True
         )
+    except discord.HTTPException:
+        await interaction.followup.send(
+            "تعذر حذف الرسائل.",
+            ephemeral=True
+        )
 
 
 @tree.command(name="lock", description="قفل القناة الحالية")
@@ -990,7 +1016,10 @@ async def lock(interaction: discord.Interaction):
     overwrite = channel.overwrites_for(interaction.guild.default_role)
     overwrite.send_messages = False
 
-    await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
+    await channel.set_permissions(
+        interaction.guild.default_role,
+        overwrite=overwrite
+    )
     await private(interaction, "تم قفل القناة.")
 
 
@@ -1002,7 +1031,10 @@ async def unlock(interaction: discord.Interaction):
     overwrite = channel.overwrites_for(interaction.guild.default_role)
     overwrite.send_messages = None
 
-    await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
+    await channel.set_permissions(
+        interaction.guild.default_role,
+        overwrite=overwrite
+    )
     await private(interaction, "تم فتح القناة.")
 
 
@@ -1076,11 +1108,17 @@ async def role(
         return await private(interaction, "تعذر العثور على رتبة البوت.")
 
     if الرتبة >= bot_member.top_role:
-        return await private(interaction, "رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة.")
+        return await private(
+            interaction,
+            "رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة."
+        )
 
     try:
         await العضو.add_roles(الرتبة, reason=f"بواسطة {interaction.user}")
-        await private(interaction, f"تم إعطاء {الرتبة.mention} إلى {العضو.mention}.")
+        await private(
+            interaction,
+            f"تم إعطاء {الرتبة.mention} إلى {العضو.mention}."
+        )
     except discord.Forbidden:
         await private(interaction, "لا أملك صلاحية إعطاء هذه الرتبة.")
 
@@ -1095,7 +1133,10 @@ async def unrole(
 ):
     try:
         await العضو.remove_roles(الرتبة, reason=f"بواسطة {interaction.user}")
-        await private(interaction, f"تم سحب {الرتبة.mention} من {العضو.mention}.")
+        await private(
+            interaction,
+            f"تم سحب {الرتبة.mention} من {العضو.mention}."
+        )
     except discord.Forbidden:
         await private(interaction, "لا أملك صلاحية سحب هذه الرتبة.")
 
@@ -1116,8 +1157,16 @@ async def poll(
         color=DEFAULT_COLOR
     )
 
-    embed.add_field(name="الخيار الأول", value=f"🟢 {الخيار_الأول}", inline=False)
-    embed.add_field(name="الخيار الثاني", value=f"🔴 {الخيار_الثاني}", inline=False)
+    embed.add_field(
+        name="الخيار الأول",
+        value=f"🟢 {الخيار_الأول}",
+        inline=False
+    )
+    embed.add_field(
+        name="الخيار الثاني",
+        value=f"🔴 {الخيار_الثاني}",
+        inline=False
+    )
 
     try:
         msg = await interaction.channel.send(embed=embed)
@@ -1126,6 +1175,8 @@ async def poll(
         await private(interaction, "تم إنشاء التصويت.")
     except discord.Forbidden:
         await private(interaction, "البوت لا يملك صلاحية إنشاء التصويت.")
+    except discord.HTTPException:
+        await private(interaction, "تعذر إنشاء التصويت.")
 
 
 @tree.command(name="suggest", description="إرسال اقتراح إلى قناة الاقتراحات")
@@ -1136,10 +1187,13 @@ async def suggest(
 ):
     channel_id = get_setting(interaction.guild_id, "suggest_channel")
 
-    channel = (
-        interaction.guild.get_channel(int(channel_id))
-        if channel_id else interaction.channel
-    )
+    try:
+        channel = (
+            interaction.guild.get_channel(int(channel_id))
+            if channel_id else interaction.channel
+        )
+    except (ValueError, TypeError):
+        channel = interaction.channel
 
     if not channel:
         return await private(interaction, "قناة الاقتراحات غير موجودة.")
@@ -1156,9 +1210,17 @@ async def suggest(
         msg = await channel.send(embed=embed)
         await msg.add_reaction("👍")
         await msg.add_reaction("👎")
-        await private(interaction, f"تم إرسال اقتراحك إلى {channel.mention}.")
+        await private(
+            interaction,
+            f"تم إرسال اقتراحك إلى {channel.mention}."
+        )
     except discord.Forbidden:
-        await private(interaction, "البوت لا يملك صلاحية الإرسال في قناة الاقتراحات.")
+        await private(
+            interaction,
+            "البوت لا يملك صلاحية الإرسال في قناة الاقتراحات."
+        )
+    except discord.HTTPException:
+        await private(interaction, "تعذر إرسال الاقتراح.")
 
 
 @tree.command(name="suggest_setup", description="تحديد قناة الاقتراحات")
@@ -1169,7 +1231,10 @@ async def suggest_setup(
     القناة: discord.TextChannel
 ):
     set_setting(interaction.guild_id, "suggest_channel", القناة.id)
-    await private(interaction, f"تم تحديد قناة الاقتراحات: {القناة.mention}.")
+    await private(
+        interaction,
+        f"تم تحديد قناة الاقتراحات: {القناة.mention}."
+    )
 
 
 # -------------------- نظام التذاكر --------------------
@@ -1193,10 +1258,20 @@ class TicketView(discord.ui.View):
         guild = interaction.guild
 
         if guild is None:
-            return await private(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
+            return await private(
+                interaction,
+                "هذا الزر يعمل داخل السيرفر فقط."
+            )
 
         category_id = get_setting(guild.id, "ticket_category")
-        category = guild.get_channel(int(category_id)) if category_id else None
+
+        try:
+            category = (
+                guild.get_channel(int(category_id))
+                if category_id else None
+            )
+        except (ValueError, TypeError):
+            category = None
 
         with db() as con:
             existing = con.execute(
@@ -1212,15 +1287,23 @@ class TicketView(discord.ui.View):
             channel = guild.get_channel(existing["channel_id"])
 
             if channel:
-                return await private(interaction, f"لديك تذكرة مفتوحة بالفعل: {channel.mention}")
+                return await private(
+                    interaction,
+                    f"لديك تذكرة مفتوحة بالفعل: {channel.mention}"
+                )
 
             with db() as con:
-                con.execute("DELETE FROM tickets WHERE channel_id=?", (existing["channel_id"],))
+                con.execute(
+                    "DELETE FROM tickets WHERE channel_id=?",
+                    (existing["channel_id"],)
+                )
 
         bot_member = guild.me
 
         overwrites = {
-            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.default_role: discord.PermissionOverwrite(
+                view_channel=False
+            ),
             interaction.user: discord.PermissionOverwrite(
                 view_channel=True,
                 send_messages=True,
@@ -1236,6 +1319,8 @@ class TicketView(discord.ui.View):
             )
 
         try:
+            await interaction.response.defer(ephemeral=True)
+
             channel = await guild.create_text_channel(
                 name=f"ticket-{interaction.user.name}".lower()[:90],
                 category=category,
@@ -1257,10 +1342,30 @@ class TicketView(discord.ui.View):
                 view=TicketControlView()
             )
 
-            await private(interaction, f"تم فتح تذكرتك: {channel.mention}")
+            await interaction.followup.send(
+                f"تم فتح تذكرتك: {channel.mention}",
+                ephemeral=True
+            )
 
         except discord.Forbidden:
-            await private(interaction, "البوت لا يملك صلاحية إنشاء قنوات التذاكر.")
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    "البوت لا يملك صلاحية إنشاء قنوات التذاكر.",
+                    ephemeral=True
+                )
+            else:
+                await private(
+                    interaction,
+                    "البوت لا يملك صلاحية إنشاء قنوات التذاكر."
+                )
+
+        except discord.HTTPException:
+            traceback.print_exc()
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    "تعذر إنشاء التذكرة.",
+                    ephemeral=True
+                )
 
 
 class TicketControlView(discord.ui.View):
@@ -1280,7 +1385,10 @@ class TicketControlView(discord.ui.View):
         button: discord.ui.Button
     ):
         if not interaction.user.guild_permissions.manage_channels:
-            return await private(interaction, "هذا الزر مخصص لفريق الإدارة.")
+            return await private(
+                interaction,
+                "هذا الزر مخصص لفريق الإدارة."
+            )
 
         with db() as con:
             cur = con.execute(
@@ -1293,7 +1401,10 @@ class TicketControlView(discord.ui.View):
             )
 
         if cur.rowcount == 0:
-            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
+            return await private(
+                interaction,
+                "هذه القناة ليست تذكرة مسجلة."
+            )
 
         await private(interaction, "تم استلام التذكرة.")
 
@@ -1315,21 +1426,36 @@ class TicketControlView(discord.ui.View):
             ).fetchone()
 
         if not row:
-            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
+            return await private(
+                interaction,
+                "هذه القناة ليست تذكرة مسجلة."
+            )
 
         if (
             interaction.user.id != row["opener_id"]
             and not interaction.user.guild_permissions.manage_channels
         ):
-            return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
+            return await private(
+                interaction,
+                "لا يمكنك إغلاق هذه التذكرة."
+            )
 
-        await private(interaction, "سيتم إغلاق التذكرة بعد لحظات.")
+        await interaction.response.send_message(
+            "سيتم إغلاق التذكرة بعد لحظات.",
+            ephemeral=True
+        )
+
         await asyncio.sleep(3)
 
         with db() as con:
-            con.execute("DELETE FROM tickets WHERE channel_id=?", (interaction.channel_id,))
+            con.execute(
+                "DELETE FROM tickets WHERE channel_id=?",
+                (interaction.channel_id,)
+            )
 
-        await interaction.channel.delete(reason=f"إغلاق بواسطة {interaction.user}")
+        await interaction.channel.delete(
+            reason=f"إغلاق بواسطة {interaction.user}"
+        )
 
 
 @tree.command(name="ticket_category", description="تحديد تصنيف قنوات التذاكر")
@@ -1340,7 +1466,10 @@ async def ticket_category(
     التصنيف: discord.CategoryChannel
 ):
     set_setting(interaction.guild_id, "ticket_category", التصنيف.id)
-    await private(interaction, f"تم تحديد تصنيف التذاكر: **{التصنيف.name}**.")
+    await private(
+        interaction,
+        f"تم تحديد تصنيف التذاكر: **{التصنيف.name}**."
+    )
 
 
 @tree.command(name="ticket_setup", description="إنشاء لوحة فتح التذاكر")
@@ -1352,13 +1481,23 @@ async def ticket_setup(
     العنوان: str = "الدعم الفني",
     الوصف: str = "اضغط الزر أدناه لفتح تذكرة جديدة."
 ):
-    embed = discord.Embed(title=العنوان, description=الوصف, color=DEFAULT_COLOR)
+    embed = discord.Embed(
+        title=العنوان,
+        description=الوصف,
+        color=DEFAULT_COLOR
+    )
 
     try:
         await القناة.send(embed=embed, view=TicketView())
-        await private(interaction, f"تم إرسال لوحة التذاكر إلى {القناة.mention}.")
+        await private(
+            interaction,
+            f"تم إرسال لوحة التذاكر إلى {القناة.mention}."
+        )
     except discord.Forbidden:
-        await private(interaction, "البوت لا يملك صلاحية إرسال لوحة التذاكر.")
+        await private(
+            interaction,
+            "البوت لا يملك صلاحية إرسال لوحة التذاكر."
+        )
 
 
 @tree.command(name="ticket_close", description="إغلاق التذكرة الحالية")
@@ -1379,11 +1518,18 @@ async def ticket_close(interaction: discord.Interaction):
     ):
         return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
 
-    await private(interaction, "سيتم إغلاق التذكرة.")
+    await interaction.response.send_message(
+        "سيتم إغلاق التذكرة.",
+        ephemeral=True
+    )
+
     await asyncio.sleep(2)
 
     with db() as con:
-        con.execute("DELETE FROM tickets WHERE channel_id=?", (interaction.channel_id,))
+        con.execute(
+            "DELETE FROM tickets WHERE channel_id=?",
+            (interaction.channel_id,)
+        )
 
     await interaction.channel.delete(reason="إغلاق تذكرة")
 
@@ -1416,7 +1562,11 @@ async def afk(
     interaction: discord.Interaction,
     السبب: str = "غير محدد"
 ):
-    set_setting(interaction.guild_id, f"afk_{interaction.user.id}", السبب)
+    set_setting(
+        interaction.guild_id,
+        f"afk_{interaction.user.id}",
+        السبب
+    )
     await private(interaction, f"تم تفعيل AFK. السبب: {السبب}")
 
 
@@ -1425,7 +1575,10 @@ async def on_message(message: discord.Message):
     if message.author.bot or not message.guild:
         return
 
-    own_afk = get_setting(message.guild.id, f"afk_{message.author.id}")
+    own_afk = get_setting(
+        message.guild.id,
+        f"afk_{message.author.id}"
+    )
 
     if own_afk is not None:
         with db() as con:
@@ -1435,12 +1588,18 @@ async def on_message(message: discord.Message):
             )
 
         try:
-            await message.reply("تم إلغاء حالة AFK لعودتك.", mention_author=False)
+            await message.reply(
+                "تم إلغاء حالة AFK لعودتك.",
+                mention_author=False
+            )
         except discord.HTTPException:
             pass
 
     for mentioned in message.mentions[:5]:
-        reason = get_setting(message.guild.id, f"afk_{mentioned.id}")
+        reason = get_setting(
+            message.guild.id,
+            f"afk_{mentioned.id}"
+        )
 
         if reason is not None:
             try:
@@ -1487,9 +1646,15 @@ async def on_app_command_error(
 
     try:
         if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
+            await interaction.followup.send(
+                message,
+                ephemeral=True
+            )
         else:
-            await interaction.response.send_message(message, ephemeral=True)
+            await interaction.response.send_message(
+                message,
+                ephemeral=True
+            )
 
     except discord.HTTPException:
         traceback.print_exc()
