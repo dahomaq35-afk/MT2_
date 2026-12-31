@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 """
 MT2 Discord Bot
@@ -127,12 +126,6 @@ async def private(
     embed=None,
     embeds=None
 ):
-    """
-    إرسال رد خاص بشكل صحيح.
-    لا يرسل embed و embeds معاً.
-    يدعم الرد الأول و followup بعد defer.
-    """
-
     if embed is not None and embeds is not None:
         raise ValueError("استخدم embed أو embeds وليس الاثنين معاً.")
 
@@ -366,8 +359,17 @@ async def help_command(interaction: discord.Interaction):
     )
 
     embed.add_field(
-        name="التفاعل",
-        value="`/poll` `/suggest` `/ticket` `/ticket_close` `/ticket_claim` `/afk`",
+        name="التفاعل والتذاكر",
+        value=(
+            "`/poll` `/suggest` `/ticket_close` `/ticket_claim` `/afk`\n"
+            "`/ticket_admin_role` تحديد رتبة إدارة التذاكر"
+        ),
+        inline=False
+    )
+
+    embed.add_field(
+        name="إعدادات التذاكر",
+        value="`/ticket_category` تحديد تصنيف التذاكر\n`/ticket_setup` إنشاء لوحة التذاكر",
         inline=False
     )
 
@@ -1239,6 +1241,87 @@ async def suggest_setup(
 
 # -------------------- نظام التذاكر --------------------
 
+def get_ticket_admin_role(guild: discord.Guild):
+    role_id = get_setting(guild.id, "ticket_admin_role")
+
+    if not role_id:
+        return None
+
+    try:
+        return guild.get_role(int(role_id))
+    except (ValueError, TypeError):
+        return None
+
+
+def is_ticket_admin(member: discord.Member) -> bool:
+    role = get_ticket_admin_role(member.guild)
+    return role is not None and role in member.roles
+
+
+def is_ticket_manager(member: discord.Member) -> bool:
+    return (
+        member.guild_permissions.manage_channels
+        or is_ticket_admin(member)
+    )
+
+
+async def claim_ticket(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member):
+        return await private(interaction, "هذا الأمر يعمل داخل السيرفر فقط.")
+
+    if not is_ticket_admin(interaction.user):
+        return await private(
+            interaction,
+            "هذا الأمر مخصص لرتبة إدارة التذاكر المحددة."
+        )
+
+    with db() as con:
+        row = con.execute(
+            """
+            SELECT claimed_by
+            FROM tickets
+            WHERE channel_id=?
+            """,
+            (interaction.channel_id,)
+        ).fetchone()
+
+        if not row:
+            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
+
+        if row["claimed_by"] is not None:
+            return await private(
+                interaction,
+                "هذه التذكرة مستلمة بالفعل من إداري آخر."
+            )
+
+        cur = con.execute(
+            """
+            UPDATE tickets
+            SET claimed_by=?
+            WHERE channel_id=? AND claimed_by IS NULL
+            """,
+            (interaction.user.id, interaction.channel_id)
+        )
+
+        if cur.rowcount == 0:
+            return await private(
+                interaction,
+                "سبق إداري آخر واستلم هذه التذكرة."
+            )
+
+    await interaction.channel.send(
+        f"✅ تم استلام التذكرة من الإداري {interaction.user.mention}\n"
+        "الرجاء احترام الإداري والتعاون معه.",
+        allowed_mentions=discord.AllowedMentions(
+            users=True,
+            roles=False,
+            everyone=False
+        )
+    )
+
+    await private(interaction, "تم استلام التذكرة بنجاح.")
+
+
 class TicketView(discord.ui.View):
 
     def __init__(self):
@@ -1261,6 +1344,15 @@ class TicketView(discord.ui.View):
             return await private(
                 interaction,
                 "هذا الزر يعمل داخل السيرفر فقط."
+            )
+
+        admin_role = get_ticket_admin_role(guild)
+
+        if admin_role is None:
+            return await private(
+                interaction,
+                "لم يتم تحديد رتبة إدارة التذاكر أو أن الرتبة المحفوظة لم تعد موجودة.\n"
+                "استخدم `/ticket_admin_role` لتحديدها."
             )
 
         category_id = get_setting(guild.id, "ticket_category")
@@ -1308,6 +1400,11 @@ class TicketView(discord.ui.View):
                 view_channel=True,
                 send_messages=True,
                 read_message_history=True
+            ),
+            admin_role: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True
             )
         }
 
@@ -1315,6 +1412,7 @@ class TicketView(discord.ui.View):
             overwrites[bot_member] = discord.PermissionOverwrite(
                 view_channel=True,
                 send_messages=True,
+                read_message_history=True,
                 manage_channels=True
             )
 
@@ -1331,15 +1429,24 @@ class TicketView(discord.ui.View):
             with db() as con:
                 con.execute(
                     """
-                    INSERT INTO tickets(channel_id,guild_id,opener_id)
-                    VALUES(?,?,?)
+                    INSERT INTO tickets(channel_id,guild_id,opener_id,claimed_by)
+                    VALUES(?,?,?,NULL)
                     """,
                     (channel.id, guild.id, interaction.user.id)
                 )
 
             await channel.send(
-                f"مرحباً {interaction.user.mention}، اشرح طلبك هنا.",
-                view=TicketControlView()
+                content=(
+                    f"{interaction.user.mention} {admin_role.mention}\n"
+                    f"مرحباً {interaction.user.mention}، اشرح طلبك هنا "
+                    "وسيتولى فريق الإدارة مساعدتك."
+                ),
+                view=TicketControlView(),
+                allowed_mentions=discord.AllowedMentions(
+                    users=True,
+                    roles=[admin_role],
+                    everyone=False
+                )
             )
 
             await interaction.followup.send(
@@ -1348,65 +1455,190 @@ class TicketView(discord.ui.View):
             )
 
         except discord.Forbidden:
-            if interaction.response.is_done():
-                await interaction.followup.send(
-                    "البوت لا يملك صلاحية إنشاء قنوات التذاكر.",
-                    ephemeral=True
-                )
-            else:
-                await private(
-                    interaction,
-                    "البوت لا يملك صلاحية إنشاء قنوات التذاكر."
-                )
+            await interaction.followup.send(
+                "البوت لا يملك صلاحية إنشاء قنوات التذاكر أو منح الرتبة صلاحية الوصول.",
+                ephemeral=True
+            )
 
         except discord.HTTPException:
             traceback.print_exc()
-            if interaction.response.is_done():
-                await interaction.followup.send(
-                    "تعذر إنشاء التذكرة.",
-                    ephemeral=True
-                )
+            await interaction.followup.send(
+                "تعذر إنشاء التذكرة.",
+                ephemeral=True
+            )
 
 
 class TicketControlView(discord.ui.View):
 
-    def __init__(self):
+    def __init__(self, claimed=False):
         super().__init__(timeout=None)
 
+        # ضبط حالة الأزرار بعد إنشاء عناصر View.
+        for child in self.children:
+            if not isinstance(child, discord.ui.Button):
+                continue
+
+            if child.custom_id == "mt2:ticket_claim":
+                child.disabled = claimed
+
+            elif child.custom_id == "mt2:ticket_unclaim":
+                child.disabled = not claimed
+
     @discord.ui.button(
-        label="استلام",
+        label="استلام التذكرة",
         style=discord.ButtonStyle.blurple,
         emoji="🖐️",
         custom_id="mt2:ticket_claim"
     )
-    async def claim(
+    async def claim_button(
         self,
         interaction: discord.Interaction,
         button: discord.ui.Button
     ):
-        if not interaction.user.guild_permissions.manage_channels:
+        if not isinstance(interaction.user, discord.Member):
+            return await private(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
+
+        if not is_ticket_admin(interaction.user):
             return await private(
                 interaction,
-                "هذا الزر مخصص لفريق الإدارة."
+                "هذا الزر مخصص للرتبة المحددة لإدارة التذاكر."
             )
 
         with db() as con:
+            row = con.execute(
+                """
+                SELECT claimed_by
+                FROM tickets
+                WHERE channel_id=?
+                """,
+                (interaction.channel_id,)
+            ).fetchone()
+
+            if not row:
+                return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
+
+            if row["claimed_by"] is not None:
+                return await private(
+                    interaction,
+                    "هذه التذكرة مستلمة بالفعل من إداري آخر."
+                )
+
             cur = con.execute(
                 """
                 UPDATE tickets
                 SET claimed_by=?
-                WHERE channel_id=?
+                WHERE channel_id=? AND claimed_by IS NULL
                 """,
                 (interaction.user.id, interaction.channel_id)
             )
 
-        if cur.rowcount == 0:
+            if cur.rowcount == 0:
+                return await private(
+                    interaction,
+                    "سبق إداري آخر واستلم هذه التذكرة."
+                )
+
+        try:
+            await interaction.response.edit_message(
+                view=TicketControlView(claimed=True)
+            )
+        except discord.HTTPException:
+            traceback.print_exc()
+            return
+
+        await interaction.channel.send(
+            f"✅ تم استلام التذكرة من الإداري {interaction.user.mention}\n"
+            "الرجاء احترام الإداري والتعاون معه.",
+            allowed_mentions=discord.AllowedMentions(
+                users=True,
+                roles=False,
+                everyone=False
+            )
+        )
+
+    @discord.ui.button(
+        label="إلغاء استلام التذكرة",
+        style=discord.ButtonStyle.secondary,
+        emoji="↩️",
+        custom_id="mt2:ticket_unclaim",
+        disabled=True
+    )
+    async def unclaim_button(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        if not isinstance(interaction.user, discord.Member):
+            return await private(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
+
+        if not is_ticket_admin(interaction.user):
             return await private(
                 interaction,
-                "هذه القناة ليست تذكرة مسجلة."
+                "هذا الزر مخصص للرتبة المحددة لإدارة التذاكر."
             )
 
-        await private(interaction, "تم استلام التذكرة.")
+        admin_role = get_ticket_admin_role(interaction.guild)
+
+        with db() as con:
+            row = con.execute(
+                """
+                SELECT claimed_by
+                FROM tickets
+                WHERE channel_id=?
+                """,
+                (interaction.channel_id,)
+            ).fetchone()
+
+            if not row:
+                return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
+
+            if row["claimed_by"] is None:
+                return await private(
+                    interaction,
+                    "التذكرة غير مستلمة حالياً."
+                )
+
+            if row["claimed_by"] != interaction.user.id:
+                return await private(
+                    interaction,
+                    "لا يمكنك إلغاء استلام تذكرة استلمها إداري آخر."
+                )
+
+            cur = con.execute(
+                """
+                UPDATE tickets
+                SET claimed_by=NULL
+                WHERE channel_id=? AND claimed_by=?
+                """,
+                (interaction.channel_id, interaction.user.id)
+            )
+
+            if cur.rowcount == 0:
+                return await private(
+                    interaction,
+                    "تعذر إلغاء الاستلام، ربما تغيرت حالة التذكرة."
+                )
+
+        try:
+            await interaction.response.edit_message(
+                view=TicketControlView(claimed=False)
+            )
+        except discord.HTTPException:
+            traceback.print_exc()
+            return
+
+        role_mention = admin_role.mention if admin_role else "الإدارة"
+
+        await interaction.channel.send(
+            f"↩️ تم إلغاء استلام التذكرة من الإداري {interaction.user.mention}\n"
+            f"{role_mention}\n"
+            "الرجاء الانتظار حتى يستلم شخص آخر التذكرة وعدم منشن أشخاص من العليا.",
+            allowed_mentions=discord.AllowedMentions(
+                users=True,
+                roles=[admin_role] if admin_role else [],
+                everyone=False
+            )
+        )
 
     @discord.ui.button(
         label="إغلاق",
@@ -1426,19 +1658,16 @@ class TicketControlView(discord.ui.View):
             ).fetchone()
 
         if not row:
-            return await private(
-                interaction,
-                "هذه القناة ليست تذكرة مسجلة."
-            )
+            return await private(interaction, "هذه القناة ليست تذكرة مسجلة.")
 
         if (
             interaction.user.id != row["opener_id"]
-            and not interaction.user.guild_permissions.manage_channels
-        ):
-            return await private(
-                interaction,
-                "لا يمكنك إغلاق هذه التذكرة."
+            and not (
+                isinstance(interaction.user, discord.Member)
+                and is_ticket_manager(interaction.user)
             )
+        ):
+            return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
 
         await interaction.response.send_message(
             "سيتم إغلاق التذكرة بعد لحظات.",
@@ -1456,6 +1685,32 @@ class TicketControlView(discord.ui.View):
         await interaction.channel.delete(
             reason=f"إغلاق بواسطة {interaction.user}"
         )
+
+
+@tree.command(name="ticket_admin_role", description="تحديد رتبة إدارة التذاكر")
+@app_commands.guild_only()
+@app_commands.checks.has_permissions(manage_guild=True)
+async def ticket_admin_role(
+    interaction: discord.Interaction,
+    الرتبة: discord.Role
+):
+    if الرتبة.is_default():
+        return await private(
+            interaction,
+            "لا يمكن تحديد رتبة @everyone لإدارة التذاكر."
+        )
+
+    set_setting(
+        interaction.guild_id,
+        "ticket_admin_role",
+        الرتبة.id
+    )
+
+    await private(
+        interaction,
+        f"تم تحديد رتبة إدارة التذاكر بنجاح: {الرتبة.mention}\n"
+        "أصبحت هذه الرتبة قادرة على مشاهدة التذاكر واستلامها وإلغاء استلامها."
+    )
 
 
 @tree.command(name="ticket_category", description="تحديد تصنيف قنوات التذاكر")
@@ -1514,7 +1769,10 @@ async def ticket_close(interaction: discord.Interaction):
 
     if (
         interaction.user.id != row["opener_id"]
-        and not interaction.user.guild_permissions.manage_channels
+        and not (
+            isinstance(interaction.user, discord.Member)
+            and is_ticket_manager(interaction.user)
+        )
     ):
         return await private(interaction, "لا يمكنك إغلاق هذه التذكرة.")
 
@@ -1536,22 +1794,8 @@ async def ticket_close(interaction: discord.Interaction):
 
 @tree.command(name="ticket_claim", description="استلام التذكرة الحالية")
 @app_commands.guild_only()
-@app_commands.checks.has_permissions(manage_channels=True)
 async def ticket_claim(interaction: discord.Interaction):
-    with db() as con:
-        cur = con.execute(
-            """
-            UPDATE tickets
-            SET claimed_by=?
-            WHERE channel_id=?
-            """,
-            (interaction.user.id, interaction.channel_id)
-        )
-
-    if cur.rowcount == 0:
-        return await private(interaction, "هذه القناة ليست تذكرة.")
-
-    await private(interaction, "تم استلام التذكرة.")
+    await claim_ticket(interaction)
 
 
 # -------------------- حالة AFK --------------------
